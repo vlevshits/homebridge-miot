@@ -199,60 +199,6 @@ test('does not overwrite HomeKit characteristics while the state is unsynchronis
   assert.equal(characteristicReads, 0);
 });
 
-test('maps 3 dehumidifier modes onto RotationSpeed percentages and back', async () => {
-  const { device, on, mode } = createDehumidifier({ withModes: true });
-  on.updateInternalValue(true);
-  assert.equal(device.supportsRotationSpeed(), true);
-  assert.equal(device.supportsModeRotationSpeed(), true);
-
-  mode.updateInternalValue(1); // Sleep
-  assert.equal(device.getRotationSpeedPercentage(), 33);
-
-  mode.updateInternalValue(0); // Smart
-  assert.equal(device.getRotationSpeedPercentage(), 67);
-
-  mode.updateInternalValue(2); // Clothes Drying
-  assert.equal(device.getRotationSpeedPercentage(), 100);
-
-  on.updateInternalValue(false);
-  assert.equal(device.getRotationSpeedPercentage(), 0);
-
-  const calls = [];
-  device.setOn = async (val) => {
-    calls.push(['on', val]);
-    on.updateInternalValue(val);
-  };
-  device.setMode = async (val) => {
-    calls.push(['mode', val]);
-    mode.updateInternalValue(val);
-  };
-
-  await device.setRotationSpeedPercentage(33);
-  assert.deepEqual(calls, [['on', true], ['mode', 1]]);
-
-  calls.length = 0;
-  await device.setRotationSpeedPercentage(67);
-  assert.deepEqual(calls, [['mode', 0]]);
-
-  calls.length = 0;
-  await device.setRotationSpeedPercentage(100);
-  assert.deepEqual(calls, [['mode', 2]]);
-
-  calls.length = 0;
-  await device.setRotationSpeedPercentage(0);
-  assert.deepEqual(calls, [['on', false]]);
-});
-
-test('preserves native fan-level RotationSpeed when fan-level property exists', () => {
-  const { device, on, fanLevel } = createDehumidifier({ withModes: true, withFanLevel: true });
-  on.updateInternalValue(true);
-  fanLevel.updateInternalValue(2);
-
-  assert.equal(device.supportsModeRotationSpeed(), false);
-  assert.equal(device.supportsRotationSpeed(), true);
-  assert.equal(device.getRotationSpeedPercentage(), 67);
-});
-
 test('infers active dehumidification from humidity, clothes-drying mode, and faults', () => {
   const { device, on, targetHumidity, relativeHumidity, mode, fault } = createDehumidifier({ withModes: true, withFault: true });
   on.updateInternalValue(true);
@@ -277,13 +223,17 @@ test('infers active dehumidification from humidity, clothes-drying mode, and fau
   assert.equal(device.isDehumidifyingByHumidity(), false);
 });
 
-test('DehumidifierAccessory registers RotationSpeed and pushes inferred CurrentHumidifierDehumidifierState', () => {
+test('DehumidifierAccessory omits RotationSpeed, locks target state props to DEHUMIDIFIER, and pushes inferred CurrentHumidifierDehumidifierState', () => {
   const updatedCharacteristics = [];
   const addedCharacteristics = [];
+  const propsByCharacteristic = new Map();
   const makeChar = (name) => ({
     onGet() { return this; },
     onSet() { return this; },
-    setProps() { return this; },
+    setProps(props) {
+      propsByCharacteristic.set(name, props);
+      return this;
+    },
     updateValue(val) {
       updatedCharacteristics.push([name, val]);
       return this;
@@ -301,13 +251,14 @@ test('DehumidifierAccessory registers RotationSpeed and pushes inferred CurrentH
     removeService() {}
     getService() { return null; }
   }
+  const TargetHumidifierDehumidifierState = { DEHUMIDIFIER: 2 };
   const api = {
     hap: {
       Service: { HumidifierDehumidifier },
       Characteristic: {
         Active: { ACTIVE: 1, INACTIVE: 0 },
         CurrentHumidifierDehumidifierState: { INACTIVE: 0, IDLE: 1, DEHUMIDIFYING: 2 },
-        TargetHumidifierDehumidifierState: { DEHUMIDIFIER: 2 },
+        TargetHumidifierDehumidifierState,
         CurrentRelativeHumidity: 'CurrentRelativeHumidity',
         RelativeHumidityDehumidifierThreshold: 'RelativeHumidityDehumidifierThreshold',
         RotationSpeed: 'RotationSpeed'
@@ -327,7 +278,12 @@ test('DehumidifierAccessory registers RotationSpeed and pushes inferred CurrentH
   fault.updateInternalValue(0);
 
   const accessory = new DehumidifierAccessory('Test dehumidifier', device, 'test-uuid', { name: 'Test dehumidifier', onlyMainService: true }, api, noopLogger);
-  assert.ok(addedCharacteristics.includes('RotationSpeed'));
+  assert.equal(addedCharacteristics.includes('RotationSpeed'), false);
+  assert.deepEqual(propsByCharacteristic.get(TargetHumidifierDehumidifierState), {
+    minValue: 2,
+    maxValue: 2,
+    validValues: [2]
+  });
   assert.equal(accessory.getCurrentHumidifierDehumidifierState(), 2);
 
   accessory.updateAccessoryStatus();
