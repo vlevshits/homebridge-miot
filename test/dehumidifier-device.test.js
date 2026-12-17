@@ -291,3 +291,137 @@ test('DehumidifierAccessory omits RotationSpeed, locks target state props to DEH
   assert.ok(stateUpdate);
   assert.equal(stateUpdate[1], 2);
 });
+
+test('maps dehumidifier modes to HeaterCooler Auto/Cool/Heat slots', () => {
+  const { device, mode } = createDehumidifier({ withModes: true });
+
+  assert.deepEqual(device.getHeaterCoolerModeMapping(), { auto: 0, cool: 1, heat: 2 });
+  assert.equal(device.getModeValueForHeaterCoolerState('auto'), 0);
+  assert.equal(device.getModeValueForHeaterCoolerState('cool'), 1);
+  assert.equal(device.getModeValueForHeaterCoolerState('heat'), 2);
+
+  mode.updateInternalValue(0);
+  assert.equal(device.getHeaterCoolerStateNameForMode(), 'auto');
+
+  mode.updateInternalValue(1);
+  assert.equal(device.getHeaterCoolerStateNameForMode(), 'cool');
+
+  mode.updateInternalValue(2);
+  assert.equal(device.getHeaterCoolerStateNameForMode(), 'heat');
+});
+
+test('DehumidifierAccessory supports useAirConditionerService with HeaterCooler dial and mode mapping', async () => {
+  const callLog = [];
+  const charInstances = new Map();
+  let createdCategory = null;
+  const makeChar = (name) => {
+    const charObj = {
+      onGet() { return this; },
+      onSet() { return this; },
+      setProps(props) {
+        callLog.push(['setProps', name, props]);
+        return this;
+      },
+      updateValue(val) {
+        callLog.push(['updateValue', name, val]);
+        return this;
+      }
+    };
+    charInstances.set(name, charObj);
+    return charObj;
+  };
+  class HeaterCooler {
+    getCharacteristic(c) {
+      return charInstances.get(c) || makeChar(c);
+    }
+    addCharacteristic(c) {
+      return makeChar(c);
+    }
+  }
+  class PlatformAccessory {
+    constructor(name, uuid, category) {
+      createdCategory = category;
+    }
+    addService() {}
+    removeService() {}
+    getService() { return null; }
+  }
+  const TargetHeaterCoolerState = { AUTO: 0, HEAT: 1, COOL: 2 };
+  const api = {
+    hap: {
+      Service: { HeaterCooler },
+      Characteristic: {
+        Active: { ACTIVE: 1, INACTIVE: 0 },
+        CurrentHeaterCoolerState: { INACTIVE: 0, IDLE: 1, HEATING: 2, COOLING: 3 },
+        TargetHeaterCoolerState,
+        CurrentTemperature: 'CurrentTemperature',
+        CoolingThresholdTemperature: 'CoolingThresholdTemperature',
+        HeatingThresholdTemperature: 'HeatingThresholdTemperature',
+        TemperatureDisplayUnits: { CELSIUS: 0 }
+      },
+      Categories: { AIR_DEHUMIDIFIER: 1, AIR_CONDITIONER: 21 },
+      HapStatusError: Error,
+      HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 }
+    },
+    platformAccessory: PlatformAccessory
+  };
+  const { device, on, targetHumidity, relativeHumidity, mode, fault } = createDehumidifier({ withModes: true, withFault: true });
+  device.isConnected = () => true;
+  on.updateInternalValue(true);
+  targetHumidity.updateInternalValue(50);
+  relativeHumidity.updateInternalValue(59);
+  mode.updateInternalValue(0); // Smart -> AUTO
+  fault.updateInternalValue(0);
+
+  const accessory = new DehumidifierAccessory(
+    'Test dehumidifier',
+    device,
+    'test-uuid',
+    { name: 'Test dehumidifier', onlyMainService: true, useAirConditionerService: true },
+    api,
+    noopLogger
+  );
+
+  assert.equal(createdCategory, 21);
+  assert.ok(accessory.airConditionerService);
+  assert.equal(accessory.getCurrentRelativeHumidity(), 59);
+  assert.equal(accessory.getTargetHeaterCoolerState(), TargetHeaterCoolerState.AUTO);
+  assert.equal(accessory.getCurrentHeaterCoolerState(), 3); // COOLING
+
+  for (const charName of ['CoolingThresholdTemperature', 'HeatingThresholdTemperature']) {
+    const propsIndex = callLog.findIndex(([op, name]) => op === 'setProps' && name === charName);
+    const updateIndex = callLog.findIndex(([op, name]) => op === 'updateValue' && name === charName);
+    assert.ok(propsIndex !== -1 && updateIndex !== -1 && propsIndex < updateIndex);
+    assert.deepEqual(callLog[propsIndex][2], { minValue: 40, maxValue: 70, minStep: 1 });
+  }
+
+  mode.updateInternalValue(2); // Clothes Drying -> HEAT
+  assert.equal(accessory.getTargetHeaterCoolerState(), TargetHeaterCoolerState.HEAT);
+  assert.equal(accessory.getCurrentHeaterCoolerState(), 2); // HEATING
+
+  mode.updateInternalValue(1); // Sleep -> COOL
+  assert.equal(accessory.getTargetHeaterCoolerState(), TargetHeaterCoolerState.COOL);
+  assert.equal(accessory.getCurrentHeaterCoolerState(), 3); // COOLING
+
+  fault.updateInternalValue(1); // Water Full -> IDLE
+  assert.equal(accessory.getCurrentHeaterCoolerState(), 1);
+
+  fault.updateInternalValue(0);
+  on.updateInternalValue(false);
+  assert.equal(accessory.getCurrentHeaterCoolerState(), 0); // INACTIVE
+
+  const actionCalls = [];
+  device.turnOnIfNecessary = async () => { actionCalls.push(['turnOn']); };
+  device.setMode = async (val) => { actionCalls.push(['setMode', val]); };
+  device.setTargetHumidity = async (val) => { actionCalls.push(['setTargetHumidity', val]); };
+
+  await accessory.setTargetHeaterCoolerState(TargetHeaterCoolerState.HEAT);
+  assert.deepEqual(actionCalls, [['turnOn'], ['setMode', 2]]);
+
+  callLog.length = 0;
+  actionCalls.length = 0;
+  await accessory.setAirConditionerTargetHumidity(55.4);
+  assert.deepEqual(actionCalls, [['setTargetHumidity', 55]]);
+  assert.ok(callLog.some(([op, name, val]) => op === 'updateValue' && name === 'CoolingThresholdTemperature' && val === 55));
+  assert.ok(callLog.some(([op, name, val]) => op === 'updateValue' && name === 'HeatingThresholdTemperature' && val === 55));
+});

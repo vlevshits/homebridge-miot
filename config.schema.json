@@ -381,6 +381,13 @@
               "type": "boolean",
               "required": false
             },
+            "useAirConditionerService": {
+              "title": "Expose dehumidifier as Air Conditioner (HeaterCooler)",
+              "description": "For dehumidifiers, expose a HeaterCooler service instead of HumidifierDehumidifier, mapping Auto/Cool/Heat to device modes and temperature dial to target humidity.",
+              "type": "boolean",
+              "default": false,
+              "required": false
+            },
             "buzzerControl": {
               "title": "Buzzer control service",
               "description": "Whether to show buzzer control buttons.",
@@ -854,6 +861,7 @@
               "items": [
                 "devices[].customAccessory",
                 "devices[].onlyMainService",
+                "devices[].useAirConditionerService",
                 "devices[].ledControl",
                 "devices[].buzzerControl",
                 "devices[].childLockControl",
